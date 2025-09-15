@@ -58,6 +58,8 @@ E1, E2 = symbolic_linear_solve(sys_dp, [D(D(θ₁)), D(D(θ₂))]) .|> simplify
                                  D(D(θ₂))~E2,
 								x₁ ~ x1, y₁ ~ y1, x₂ ~ x2, y₂ ~ y2], t)
 
+unknowns(double_pend)  # check order, which is weird for some reason
+
 tsteps = 0:0.1:25
 pend_dp = ODEProblem(double_pend, [θ₁=>-3π/2, D(θ₁)=>0.5, θ₂=>0.00, D(θ₂)=>0.0, g=>9.81, l=>0.5, m=>.1], extrema(tsteps))
 
@@ -81,3 +83,58 @@ pend_dp = ODEProblem(double_pend, u0, tspan, pars)
 prob_func = (prob, i, repeat) -> remake(prob, u0 = 0.001@SVector(randn(Float32, 4))+u0)
 monteprob = EnsembleProblem(pend_dp, prob_func = prob_func, safetycopy = false)
 sol = solve(monteprob, Tsit5(), EnsembleThreads(), trajectories = 10_000, saveat = 0.10f0);
+
+#=
+# make pure julia
+# sadly, compiling the functions does not make it compatible with GPU...
+to_compute = [D(θ₁), D(θ₂), E1, E2]
+
+to_compute = substitute.(to_compute, Ref(Dict(g=>9.81f0, l=>0.5f0, m=>.1f0)))
+
+f_expr = build_function(to_compute, [θ₁, θ₂, D(θ₁), D(θ₂)])
+f_dp = eval(f_expr[1])
+
+
+f_dp(Float32[-1, 0, 0, 1])
+
+double_pendulum(u, p, t) = f_dp(u)
+
+pend_dp2 = ODEProblem(double_pendulum, u0, tspan, [])
+
+prob_func = (prob, i, repeat) -> remake(prob, u0 = 0.001@SVector(randn(Float32, 4))+u0)
+monteprob = EnsembleProblem(pend_dp2, prob_func = prob_func, safetycopy = false)
+@time sol = solve(monteprob, GPUTsit5(), DiffEqGPU.EnsembleGPUKernel(CUDA.CUDABackend()),
+    trajectories = 10_000,
+    saveat = 1.0f0)
+=#
+
+# DOUBLE PENDULUM FRACTAL
+
+n = 1000
+m = n
+
+
+Θ = [@SVector Float32[θ₂, θ₁, 0, 0,] for θ₁ in range(-π, π, n), θ₂ in range(-π, π, m)]
+
+prob_func = (prob, i, repeat) -> remake(prob, u0 = Θ[i])
+
+monteprob = EnsembleProblem(pend_dp, prob_func = prob_func, safetycopy = false)
+sol = solve(monteprob, Tsit5(), EnsembleThreads(), trajectories = length(Θ), saveat = 0.10f0);
+
+using Colors, Plots
+
+angles2col(θ₁, θ₂) = HSV(rad2deg(θ₁%2pi), cos(θ₂), 1)
+
+s = 6.1  # time
+
+C = [angles2col(soli(s)[1], soli(s)[2]) for soli in sol]
+
+C = reshape(C, size(Θ))
+
+anim = @animate for t ∈ tsteps
+    C = [angles2col(soli(t)[1], soli(t)[2]) for soli in sol]
+	C = reshape(C, size(Θ))
+	plot(C, framestyle=:none)
+end
+
+gif(anim, plotsdir("double_pend_fract.gif"), fps = 10)
